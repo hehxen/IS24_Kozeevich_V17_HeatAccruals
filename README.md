@@ -15,3 +15,5 @@ dotnet test tests/HeatAccruals.Tests --collect:"XPlat Code Coverage"
 ## Структура
 - `/src` модуль, `/mobile` приложение, `/tests` тесты, `/docs` документация, `/data` данные.
 - Swagger: [добавится после появления API].
+
+Ссылка на файл Figma: https://www.figma.com/design/ErGu237057z3isXbIsXnwr/Untitled?node-id=0-1&t=1JsCjPDQ0Ylvzzer-1
