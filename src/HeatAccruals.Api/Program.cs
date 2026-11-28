@@ -1,41 +1,30 @@
-var builder = WebApplication.CreateBuilder(args);
+using Dapper;
+using HeatAccruals.Api;
+using HeatAccruals.Core;
+using Npgsql;
 
-// Add services to the container.
-// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
+DefaultTypeMap.MatchNamesWithUnderscores = true; // roles.password_hash -> PasswordHash
+
+var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddOpenApi();
+builder.Services.AddSingleton(NpgsqlDataSource.Create(builder.Configuration.GetConnectionString("Default")!));
+builder.Services.AddSingleton<AccrualCalculator>();
 
 var app = builder.Build();
 
-// Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
+    app.UseSwaggerUI(o => o.SwaggerEndpoint("/openapi/v1.json", "HeatAccruals API v1"));
+    app.MapPost("/dev/seed", async (NpgsqlDataSource db) => Results.Ok(await Seeder.RunAsync(db))).WithTags("Dev");
 }
 
-app.UseHttpsRedirection();
-
-var summaries = new[]
+app.MapGet("/health/db", async (NpgsqlDataSource db) =>
 {
-    "Freezing", "Bracing", "Chilly", "Cool", "Mild", "Warm", "Balmy", "Hot", "Sweltering", "Scorching"
-};
+    await using var conn = await db.OpenConnectionAsync();
+    var roles = await conn.ExecuteScalarAsync<int>("SELECT count(*) FROM roles");
+    return Results.Ok(new { status = "ok", roles });
+}).WithTags("Health");
 
-app.MapGet("/weatherforecast", () =>
-{
-    var forecast =  Enumerable.Range(1, 5).Select(index =>
-        new WeatherForecast
-        (
-            DateOnly.FromDateTime(DateTime.Now.AddDays(index)),
-            Random.Shared.Next(-20, 55),
-            summaries[Random.Shared.Next(summaries.Length)]
-        ))
-        .ToArray();
-    return forecast;
-})
-.WithName("GetWeatherForecast");
-
+app.MapApi();
 app.Run();
-
-record WeatherForecast(DateOnly Date, int TemperatureC, string? Summary)
-{
-    public int TemperatureF => 32 + (int)(TemperatureC / 0.5556);
-}
