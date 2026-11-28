@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Claims;
 using Dapper;
 using HeatAccruals.Core;
 using Npgsql;
@@ -7,10 +8,23 @@ namespace HeatAccruals.Api;
 
 public static class Endpoints
 {
+    private const string Operator = "Оператор";
+    private const string Admin = "Администратор";
+
+    private static int UserId(ClaimsPrincipal u) => int.Parse(u.FindFirst(ClaimTypes.NameIdentifier)!.Value);
+    private static bool IsStaff(ClaimsPrincipal u) => u.IsInRole(Operator) || u.IsInRole(Admin);
+
+    /// <summary>Сотрудник видит любые счета, абонент только свои.</summary>
+    private static async Task<bool> CanAccessAccountAsync(NpgsqlConnection c, ClaimsPrincipal u, int accountId) =>
+        IsStaff(u) || await c.ExecuteScalarAsync<int>(
+            "SELECT count(*) FROM accounts WHERE id = @a AND user_id = @u", new { a = accountId, u = UserId(u) }) > 0;
+
+    private static IResult Forbidden() => Results.StatusCode(StatusCodes.Status403Forbidden);
+
     public static void MapApi(this WebApplication app)
     {
-        // 1. Вход
-        app.MapPost("/auth/login", async (NpgsqlDataSource db, LoginRequest req) =>
+        // 1. Вход: выдаёт токен
+        app.MapPost("/auth/login", async (NpgsqlDataSource db, IConfiguration cfg, LoginRequest req) =>
         {
             await using var c = await db.OpenConnectionAsync();
             var u = await c.QuerySingleOrDefaultAsync<UserRow>(
@@ -20,25 +34,27 @@ public static class Endpoints
                 return Results.Unauthorized();
             var accountIds = (await c.QueryAsync<int>(
                 "SELECT id FROM accounts WHERE user_id = @id ORDER BY id", new { id = u.Id })).ToList();
-            return Results.Ok(new { userId = u.Id, role = u.Role, accountIds });
+            var token = TokenService.Create(cfg, u.Id, u.Role);
+            return Results.Ok(new { token, userId = u.Id, role = u.Role, accountIds });
         }).WithTags("Auth");
 
         // 2. Лицевой счёт и приборы
-        app.MapGet("/accounts/{id:int}", async (NpgsqlDataSource db, int id) =>
+        app.MapGet("/accounts/{id:int}", async (NpgsqlDataSource db, ClaimsPrincipal user, int id) =>
         {
             await using var c = await db.OpenConnectionAsync();
             var acc = await c.QuerySingleOrDefaultAsync<AccountInfo>(
                 "SELECT a.id, a.number, a.area_m2, a.has_meter, b.code AS building_code FROM accounts a JOIN buildings b ON b.id = a.building_id WHERE a.id = @id",
                 new { id });
             if (acc is null) return Results.NotFound(new { error = "Лицевой счёт не найден." });
+            if (!await CanAccessAccountAsync(c, user, id)) return Forbidden();
             var meters = await c.QueryAsync<MeterInfo>(
                 "SELECT m.id, m.serial_code, s.name AS status, m.next_verification_date FROM meters m JOIN meter_statuses s ON s.id = m.status_id WHERE m.account_id = @id ORDER BY m.id",
                 new { id });
             return Results.Ok(new { account = acc, meters });
-        }).WithTags("Accounts");
+        }).RequireAuthorization().WithTags("Accounts");
 
         // 3. Передать показание
-        app.MapPost("/readings", async (NpgsqlDataSource db, ReadingRequest req) =>
+        app.MapPost("/readings", async (NpgsqlDataSource db, ClaimsPrincipal user, ReadingRequest req) =>
         {
             if (req.Month is < 1 or > 12 || req.Year is < 2000 or > 2100)
                 return Results.BadRequest(new { error = "Некорректный период." });
@@ -46,8 +62,9 @@ public static class Endpoints
                 return Results.BadRequest(new { error = "Показание не может быть отрицательным." });
             var period = new DateTime(req.Year, req.Month, 1);
             await using var c = await db.OpenConnectionAsync();
-            if (await c.ExecuteScalarAsync<int>("SELECT count(*) FROM meters WHERE id = @id", new { id = req.MeterId }) == 0)
-                return Results.NotFound(new { error = "Прибор не найден." });
+            var accountId = await c.ExecuteScalarAsync<int?>("SELECT account_id FROM meters WHERE id = @id", new { id = req.MeterId });
+            if (accountId is null) return Results.NotFound(new { error = "Прибор не найден." });
+            if (!await CanAccessAccountAsync(c, user, accountId.Value)) return Forbidden();
             if (await c.ExecuteScalarAsync<int>("SELECT count(*) FROM readings WHERE meter_id = @m AND period = @p", new { m = req.MeterId, p = period }) > 0)
                 return Results.Conflict(new { error = "Показание за этот период уже передано." });
             var prev = await c.ExecuteScalarAsync<decimal?>(
@@ -59,12 +76,13 @@ public static class Endpoints
                 "INSERT INTO readings (meter_id, period, value_gcal, source_id, photo_path) VALUES (@m, @p, @v, (SELECT id FROM reading_sources WHERE name = 'Приложение'), @photo) RETURNING id",
                 new { m = req.MeterId, p = period, v = req.Value, photo = req.PhotoPath });
             return Results.Created($"/readings/{id}", new { id });
-        }).WithTags("Readings");
+        }).RequireAuthorization().WithTags("Readings");
 
         // 4. История начислений
-        app.MapGet("/accounts/{id:int}/accruals", async (NpgsqlDataSource db, int id) =>
+        app.MapGet("/accounts/{id:int}/accruals", async (NpgsqlDataSource db, ClaimsPrincipal user, int id) =>
         {
             await using var c = await db.OpenConnectionAsync();
+            if (!await CanAccessAccountAsync(c, user, id)) return Forbidden();
             var rows = await c.QueryAsync<AccrualHistoryItem>(
                 @"SELECT a.id, a.period, a.method, a.volume_gcal, a.amount,
                          COALESCE((SELECT sum(r.delta_amount) FROM recalculations r WHERE r.accrual_id = a.id), 0) AS recalc_delta
@@ -80,9 +98,9 @@ public static class Endpoints
                 total = a.Amount + a.RecalcDelta
             });
             return Results.Ok(items);
-        }).WithTags("Accruals");
+        }).RequireAuthorization().WithTags("Accruals");
 
-        // 5. Рассчитать начисление
+        // 5. Рассчитать начисление (только сотрудник)
         app.MapPost("/accruals/calculate", async (NpgsqlDataSource db, AccrualCalculator calc, CalculateRequest req) =>
         {
             await using var c = await db.OpenConnectionAsync();
@@ -108,10 +126,10 @@ public static class Endpoints
                     s = res.Amount
                 });
             return Results.Ok(new { id, method = res.Method.ToString(), volumeGcal = res.VolumeGcal, amount = res.Amount, segments = res.Segments });
-        }).WithTags("Accruals");
+        }).RequireAuthorization(p => p.RequireRole(Operator, Admin)).WithTags("Accruals");
 
-        // 6. Перерасчёт
-        app.MapPost("/accruals/{id:int}/recalculate", async (NpgsqlDataSource db, AccrualCalculator calc, int id, RecalculateRequest req) =>
+        // 6. Перерасчёт (только сотрудник, автор берётся из токена)
+        app.MapPost("/accruals/{id:int}/recalculate", async (NpgsqlDataSource db, AccrualCalculator calc, ClaimsPrincipal user, int id, RecalculateRequest req) =>
         {
             await using var c = await db.OpenConnectionAsync();
             var acc = await c.QuerySingleOrDefaultAsync<AccrualRow>(
@@ -119,8 +137,6 @@ public static class Endpoints
             if (acc is null) return Results.NotFound(new { error = "Начисление не найдено." });
             if (await c.ExecuteScalarAsync<int>("SELECT count(*) FROM recalc_reasons WHERE id = @r", new { r = req.ReasonId }) == 0)
                 return Results.BadRequest(new { error = "Неизвестная причина перерасчёта." });
-            if (await c.ExecuteScalarAsync<int>("SELECT count(*) FROM users WHERE id = @u", new { u = req.CreatedBy }) == 0)
-                return Results.BadRequest(new { error = "Неизвестный пользователь." });
 
             var (input, error) = await BuildInputAsync(c, acc.AccountId, acc.Period.Year, acc.Period.Month, req.CorrectedCurrentReading);
             if (input is null) return Results.BadRequest(new { error });
@@ -145,19 +161,20 @@ public static class Endpoints
             }
             await c.ExecuteAsync(
                 "INSERT INTO recalculations (accrual_id, reason_id, delta_amount, created_by) VALUES (@a, @r, @d, @u)",
-                new { a = id, r = req.ReasonId, d = delta, u = req.CreatedBy }, tx);
+                new { a = id, r = req.ReasonId, d = delta, u = UserId(user) }, tx);
             await tx.CommitAsync();
             return Results.Ok(new { oldAmount = current, newAmount = res.Amount, delta });
-        }).WithTags("Accruals");
+        }).RequireAuthorization(p => p.RequireRole(Operator, Admin)).WithTags("Accruals");
 
         // 7. Заявка о неисправности
-        app.MapPost("/repair-requests", async (NpgsqlDataSource db, RepairRequestCreate req) =>
+        app.MapPost("/repair-requests", async (NpgsqlDataSource db, ClaimsPrincipal user, RepairRequestCreate req) =>
         {
             if (string.IsNullOrWhiteSpace(req.Description))
                 return Results.BadRequest(new { error = "Опишите неисправность." });
             await using var c = await db.OpenConnectionAsync();
             if (await c.ExecuteScalarAsync<int>("SELECT count(*) FROM accounts WHERE id = @a", new { a = req.AccountId }) == 0)
                 return Results.NotFound(new { error = "Лицевой счёт не найден." });
+            if (!await CanAccessAccountAsync(c, user, req.AccountId)) return Forbidden();
             if (req.MeterId is not null &&
                 await c.ExecuteScalarAsync<int>("SELECT count(*) FROM meters WHERE id = @m AND account_id = @a", new { m = req.MeterId, a = req.AccountId }) == 0)
                 return Results.BadRequest(new { error = "Прибор не принадлежит этому лицевому счёту." });
@@ -165,14 +182,15 @@ public static class Endpoints
                 "INSERT INTO repair_requests (account_id, meter_id, description, status_id) VALUES (@a, @m, @d, (SELECT id FROM request_statuses WHERE name = 'Новая')) RETURNING id",
                 new { a = req.AccountId, m = req.MeterId, d = req.Description.Trim() });
             return Results.Created($"/repair-requests/{id}", new { id, status = "Новая" });
-        }).WithTags("Repair requests");
+        }).RequireAuthorization().WithTags("Repair requests");
 
         // 8. Квитанция (данные; PDF будет к КТ-5)
-        app.MapGet("/accounts/{id:int}/receipt/{period}", async (NpgsqlDataSource db, int id, string period) =>
+        app.MapGet("/accounts/{id:int}/receipt/{period}", async (NpgsqlDataSource db, ClaimsPrincipal user, int id, string period) =>
         {
             if (!DateTime.TryParseExact(period + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var p))
                 return Results.BadRequest(new { error = "Формат периода: гггг-мм, например 2026-10." });
             await using var c = await db.OpenConnectionAsync();
+            if (!await CanAccessAccountAsync(c, user, id)) return Forbidden();
             var r = await c.QuerySingleOrDefaultAsync<ReceiptRow>(
                 @"SELECT a.id, ac.number, a.volume_gcal, a.amount,
                          COALESCE((SELECT sum(x.delta_amount) FROM recalculations x WHERE x.accrual_id = a.id), 0) AS recalc_delta
@@ -189,7 +207,7 @@ public static class Endpoints
                 total = r.Amount + r.RecalcDelta,
                 note = "PDF-квитанция будет добавлена к КТ-5"
             });
-        }).WithTags("Receipts");
+        }).RequireAuthorization().WithTags("Receipts");
     }
 
     private static async Task<List<TariffRow>> GetTariffsAsync(NpgsqlConnection c) =>

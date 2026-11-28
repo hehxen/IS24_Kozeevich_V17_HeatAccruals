@@ -6,7 +6,7 @@ namespace HeatAccruals.Api;
 public record LoginRequest(string Login, string Password);
 public record ReadingRequest(int MeterId, int Year, int Month, decimal Value, string? PhotoPath);
 public record CalculateRequest(int AccountId, int Year, int Month);
-public record RecalculateRequest(int ReasonId, int CreatedBy, decimal? CorrectedCurrentReading);
+public record RecalculateRequest(int ReasonId, decimal? CorrectedCurrentReading); // автор берётся из токена
 public record RepairRequestCreate(int AccountId, int? MeterId, string Description);
 
 // ---- Строки из БД (имена полей сопоставляются с snake_case) ----
