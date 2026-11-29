@@ -64,7 +64,6 @@ public static class ReceiptPdf
     public static byte[] Generate(ReceiptFull r, List<RecalcLine> recalcs)
     {
         QuestPDF.Settings.License = LicenseType.Community;
-        QuestPDF.Settings.UseSystemFonts = true;
         var total = r.Amount + recalcs.Sum(x => x.DeltaAmount);
 
         return Document.Create(doc =>
@@ -73,7 +72,7 @@ public static class ReceiptPdf
             {
                 page.Size(PageSizes.A5);
                 page.Margin(24);
-                page.DefaultTextStyle(x => x.FontFamily("Arial").FontSize(11));
+                page.DefaultTextStyle(x => x.FontFamily("DejaVu Sans").FontSize(11));
 
                 page.Header().Column(col =>
                 {

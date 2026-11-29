@@ -21,4 +21,8 @@
     <ProjectReference Include="..\HeatAccruals.Core\HeatAccruals.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Include="Fonts\*.ttf" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
