@@ -35,7 +35,9 @@ builder.Services.AddAuthorization();
 
 var app = builder.Build();
 
-if (app.Environment.IsDevelopment())
+// Swagger и генератор данных: в разработке или при EnableDocs=true (демо на сервере)
+var enableDocs = app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("EnableDocs");
+if (enableDocs)
 {
     app.MapOpenApi();
     app.UseSwaggerUI(o => o.SwaggerEndpoint("/openapi/v1.json", "HeatAccruals API v1"));
