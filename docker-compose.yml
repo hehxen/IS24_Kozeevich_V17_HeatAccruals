@@ -1,0 +1,35 @@
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: heat_accruals
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Задайте POSTGRES_PASSWORD в файле .env}
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+      # Скрипты выполняются один раз при создании базы
+      - ./docs/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/seed_reference.sql:/docker-entrypoint-initdb.d/02-seed-reference.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d heat_accruals"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ConnectionStrings__Default: Host=db;Port=5432;Database=heat_accruals;Username=postgres;Password=${POSTGRES_PASSWORD}
+      Jwt__Key: ${JWT_KEY:?Задайте JWT_KEY в файле .env}
+      # Swagger и /dev/seed. После показа поставьте "false".
+      EnableDocs: "true"
+    ports:
+      - "8080:8080"
+
+volumes:
+  dbdata:
