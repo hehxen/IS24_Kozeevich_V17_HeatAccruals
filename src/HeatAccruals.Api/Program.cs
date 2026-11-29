@@ -53,4 +53,5 @@ app.MapGet("/health/db", async (NpgsqlDataSource db) =>
 }).WithTags("Health");
 
 app.MapApi();
+app.MapReports();
 app.Run();
