@@ -1,8 +1,13 @@
 package com.example.heataccruals
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -32,11 +37,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Calendar
 import java.util.Locale
 
@@ -45,6 +55,7 @@ private val Bg = Color(0xFFF6F4F1)
 private val Ink = Color(0xFF1F2328)
 private val Muted = Color(0xFF5B6168)
 private val Danger = Color(0xFFB42318)
+private val Success = Color(0xFF14532D)
 private val monthNames = listOf(
     "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
     "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"
@@ -59,6 +70,15 @@ fun periodTitle(p: String): String {
 fun money(v: Double): String = String.format(Locale("ru", "RU"), "%,.2f ₽", v)
 fun gcal(v: Double): String = String.format(Locale("ru", "RU"), "%.3f Гкал", v)
 fun methodTitle(m: String): String = if (m.lowercase() == "meter") "По прибору" else "По нормативу"
+
+private fun openPdf(context: Context, file: File) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "application/pdf")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(intent)
+}
 
 // ---- Общие элементы оформления (как в макетах Figma) ----
 @Composable
@@ -84,6 +104,14 @@ fun InfoCard(content: @Composable ColumnScope.() -> Unit) {
         border = BorderStroke(1.dp, Color(0xFFE7E2DC))
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    }
+}
+
+@Composable
+fun InfoRow(label: String, value: String, bold: Boolean = false) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, color = Muted)
+        Text(value, color = Ink, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal)
     }
 }
 
@@ -174,7 +202,7 @@ fun LoginScreen(onLoggedIn: (Int) -> Unit) {
 
 // ---- Экран 2: главная ----
 @Composable
-fun HomeScreen(accountId: Int, onSend: () -> Unit, onHistory: () -> Unit, onLogout: () -> Unit) {
+fun HomeScreen(accountId: Int, onSend: () -> Unit, onHistory: () -> Unit, onRequest: () -> Unit, onLogout: () -> Unit) {
     var account by remember { mutableStateOf<AccountResponse?>(null) }
     var last by remember { mutableStateOf<AccrualItem?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -214,13 +242,14 @@ fun HomeScreen(accountId: Int, onSend: () -> Unit, onHistory: () -> Unit, onLogo
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically) {
                         Text(meter.serialCode, fontWeight = FontWeight.Bold, color = Ink)
-                        Chip(meter.status, Color(0xFFDDF1E4), Color(0xFF14532D))
+                        Chip(meter.status, Color(0xFFDDF1E4), Success)
                     }
                 }
             }
         }
         PrimaryButton("Передать показания", onClick = onSend)
         SecondaryButton("История начислений", onClick = onHistory)
+        SecondaryButton("Заявка о неисправности", onClick = onRequest)
         SecondaryButton("Выйти", onClick = onLogout)
     }
 }
@@ -257,7 +286,7 @@ fun SendReadingScreen(accountId: Int, onBack: () -> Unit) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(meter!!.serialCode, fontWeight = FontWeight.Bold, color = Ink)
-                    Chip(meter!!.status, Color(0xFFDDF1E4), Color(0xFF14532D))
+                    Chip(meter!!.status, Color(0xFFDDF1E4), Success)
                 }
             } else if (loaded) {
                 Text("У этого счёта нет прибора. Начисление считается по нормативу.", color = Ink)
@@ -272,7 +301,7 @@ fun SendReadingScreen(accountId: Int, onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth()
                 )
                 error?.let { Text(it, color = Danger, fontSize = 13.sp) }
-                success?.let { Text(it, color = Color(0xFF14532D), fontSize = 13.sp) }
+                success?.let { Text(it, color = Success, fontSize = 13.sp) }
             }
             PrimaryButton(if (sending) "Отправка..." else "Отправить", enabled = !sending) {
                 val v = value.replace(',', '.').toDoubleOrNull()
@@ -299,7 +328,7 @@ fun SendReadingScreen(accountId: Int, onBack: () -> Unit) {
 
 // ---- Экран 4: история начислений ----
 @Composable
-fun HistoryScreen(accountId: Int, onBack: () -> Unit) {
+fun HistoryScreen(accountId: Int, onBack: () -> Unit, onOpen: (AccrualItem) -> Unit) {
     var items by remember { mutableStateOf<List<AccrualItem>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -316,20 +345,128 @@ fun HistoryScreen(accountId: Int, onBack: () -> Unit) {
         error?.let { Text(it, color = Danger) }
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(items) { a ->
-                InfoCard {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text(periodTitle(a.period), fontWeight = FontWeight.Bold, color = Ink)
-                        MethodChip(a.method)
+                Box(modifier = Modifier.clickable { onOpen(a) }) {
+                    InfoCard {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(periodTitle(a.period), fontWeight = FontWeight.Bold, color = Ink)
+                            MethodChip(a.method)
+                        }
+                        InfoRow("Начислено", money(a.total))
+                        if (a.recalcDelta != 0.0) {
+                            val sign = if (a.recalcDelta > 0) "+" else ""
+                            Chip("Перерасчёт $sign${money(a.recalcDelta)}", Color(0xFFDDF1E4), Success)
+                        }
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Начислено", color = Muted)
-                        Text(money(a.total), fontWeight = FontWeight.SemiBold, color = Ink)
+                }
+            }
+        }
+    }
+}
+
+// ---- Экран 5: детали начисления и скачивание квитанции ----
+@Composable
+fun DetailScreen(accountId: Int, a: AccrualItem, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Page(periodTitle(a.period), onBack) {
+        InfoCard {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Способ", color = Muted)
+                MethodChip(a.method)
+            }
+            InfoRow("Объём", gcal(a.volumeGcal))
+            InfoRow("Начислено", money(a.amount))
+            if (a.recalcDelta != 0.0) {
+                val sign = if (a.recalcDelta > 0) "+" else ""
+                InfoRow("Перерасчёт", "$sign${money(a.recalcDelta)}")
+            }
+            InfoRow("Итого", money(a.total), bold = true)
+        }
+        error?.let { Text(it, color = Danger, fontSize = 13.sp) }
+        PrimaryButton(if (busy) "Загрузка..." else "Скачать квитанцию PDF", enabled = !busy) {
+            scope.launch {
+                busy = true
+                error = null
+                try {
+                    val r = ApiClient.api.receiptPdf(accountId, a.period)
+                    if (r.isSuccessful) {
+                        val file = withContext(Dispatchers.IO) {
+                            val dir = File(context.cacheDir, "receipts").apply { mkdirs() }
+                            val f = File(dir, "receipt-${a.period}.pdf")
+                            r.body()!!.byteStream().use { input -> f.outputStream().use { input.copyTo(it) } }
+                            f
+                        }
+                        openPdf(context, file)
+                    } else {
+                        error = errorMessage(r)
                     }
-                    if (a.recalcDelta != 0.0) {
-                        val sign = if (a.recalcDelta > 0) "+" else ""
-                        Chip("Перерасчёт $sign${money(a.recalcDelta)}", Color(0xFFDDF1E4), Color(0xFF14532D))
+                } catch (e: ActivityNotFoundException) {
+                    error = "Нет приложения для просмотра PDF"
+                } catch (e: Exception) {
+                    error = "Не удалось скачать квитанцию"
+                }
+                busy = false
+            }
+        }
+    }
+}
+
+// ---- Экран 6: заявка о неисправности ----
+@Composable
+fun RequestScreen(accountId: Int, onBack: () -> Unit) {
+    var meter by remember { mutableStateOf<MeterInfo?>(null) }
+    var text by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var success by remember { mutableStateOf<String?>(null) }
+    var sending by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(accountId) {
+        try {
+            val r = ApiClient.api.account(accountId)
+            if (r.isSuccessful) meter = r.body()?.meters?.firstOrNull()
+        } catch (e: Exception) {
+            error = "Нет связи с сервером"
+        }
+    }
+
+    Page("Заявка", onBack) {
+        InfoCard {
+            Text("Прибор учёта", color = Muted)
+            Text(meter?.serialCode ?: "Не привязан", fontWeight = FontWeight.Bold, color = Ink)
+            OutlinedTextField(
+                value = text, onValueChange = { text = it; error = null; success = null },
+                label = { Text("Описание неисправности") }, minLines = 3,
+                modifier = Modifier.fillMaxWidth()
+            )
+            error?.let { Text(it, color = Danger, fontSize = 13.sp) }
+            success?.let { Text(it, color = Success, fontSize = 13.sp) }
+        }
+        PrimaryButton(if (sending) "Отправка..." else "Отправить заявку", enabled = !sending) {
+            if (text.isBlank()) {
+                error = "Опишите неисправность"
+            } else {
+                scope.launch {
+                    sending = true
+                    error = null
+                    success = null
+                    try {
+                        val r = ApiClient.api.sendRepair(RepairRequestBody(accountId, meter?.id, text.trim()))
+                        if (r.isSuccessful) {
+                            success = "Заявка отправлена"
+                            text = ""
+                        } else {
+                            error = errorMessage(r)
+                        }
+                    } catch (e: Exception) {
+                        error = "Нет связи с сервером"
                     }
+                    sending = false
                 }
             }
         }

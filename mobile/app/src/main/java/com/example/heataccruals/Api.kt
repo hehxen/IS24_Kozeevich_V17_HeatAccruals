@@ -3,6 +3,7 @@ package com.example.heataccruals
 import com.google.gson.Gson
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
@@ -10,6 +11,7 @@ import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.Path
+import retrofit2.http.Streaming
 
 // ---- Модели ответов API ----
 data class LoginRequest(val login: String, val password: String)
@@ -22,6 +24,7 @@ data class AccrualItem(
     val volumeGcal: Double, val amount: Double, val recalcDelta: Double, val total: Double
 )
 data class ReadingRequest(val meterId: Int, val year: Int, val month: Int, val value: Double, val photoPath: String? = null)
+data class RepairRequestBody(val accountId: Int, val meterId: Int?, val description: String)
 data class ErrorBody(val error: String?)
 
 // ---- Запросы к серверу ----
@@ -30,6 +33,11 @@ interface HeatApi {
     @GET("accounts/{id}") suspend fun account(@Path("id") id: Int): Response<AccountResponse>
     @GET("accounts/{id}/accruals") suspend fun accruals(@Path("id") id: Int): Response<List<AccrualItem>>
     @POST("readings") suspend fun sendReading(@Body body: ReadingRequest): Response<Unit>
+    @POST("repair-requests") suspend fun sendRepair(@Body body: RepairRequestBody): Response<Unit>
+
+    @Streaming
+    @GET("accounts/{id}/receipt/{period}/pdf")
+    suspend fun receiptPdf(@Path("id") id: Int, @Path("period") period: String): Response<ResponseBody>
 }
 
 object ApiClient {
